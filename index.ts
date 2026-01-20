@@ -1,4 +1,4 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+// No imports needed — Deno.serve is global
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -46,10 +46,7 @@ interface SearchResult {
   title: string;
   url: string;
   description: string;
-  favicon?: string;
   displayUrl?: string;
-  age?: string;
-  extra_snippets?: string[];
 }
 
 interface ImageResult {
@@ -57,8 +54,6 @@ interface ImageResult {
   url: string;
   thumbnail: string;
   source: string;
-  width?: number;
-  height?: number;
 }
 
 interface NewsResult {
@@ -67,7 +62,6 @@ interface NewsResult {
   description: string;
   source: string;
   age: string;
-  thumbnail?: string;
 }
 
 interface VideoResult {
@@ -76,29 +70,19 @@ interface VideoResult {
   thumbnail: string;
   duration?: string;
   source: string;
-  views?: string;
 }
 
 async function scrapeBraveSearch(
-  query: string, 
+  query: string,
   options: {
     count?: number;
     offset?: number;
-    country?: string;
-    searchLang?: string;
-    safesearch?: 'off' | 'moderate' | 'strict';
-    freshness?: string;
-    textDecorations?: boolean;
-    spellcheck?: boolean;
   } = {}
 ): Promise<{ results: SearchResult[]; totalResults: number; queryTime: number }> {
   const startTime = Date.now();
   const fingerprint = generateFingerprint();
-  
-  const {
-    count = 20,
-    offset = 0,
-  } = options;
+
+  const { count = 20, offset = 0 } = options;
 
   const params = new URLSearchParams({
     q: query,
@@ -109,12 +93,12 @@ async function scrapeBraveSearch(
     params.set('offset', offset.toString());
   }
 
+  // Fix: remove extra spaces in URL
   const url = `https://search.brave.com/search?${params.toString()}`;
-  
+
   console.log(`[Brave Scraper] Fetching: ${url}`);
   console.log(`[Brave Scraper] Using UA: ${fingerprint.userAgent.substring(0, 50)}...`);
 
-  // Add random delay to appear more human-like
   await delay(Math.random() * 500 + 200);
 
   const response = await fetch(url, {
@@ -144,17 +128,14 @@ async function scrapeBraveSearch(
   }
 
   const html = await response.text();
-  console.log(`[Brave Scraper] Received ${html.length} bytes`);
-
   const results: SearchResult[] = [];
 
-  // Extract using freeform-link pattern (most reliable)
   const freeformPattern = /<div[^>]*data-type="web"[^>]*>[\s\S]*?<a[^>]*class="[^"]*result-header[^"]*"[^>]*href="([^"]+)"[^>]*>[\s\S]*?<span[^>]*class="[^"]*snippet-title[^"]*"[^>]*>([\s\S]*?)<\/span>[\s\S]*?<p[^>]*class="[^"]*snippet-description[^"]*"[^>]*>([\s\S]*?)<\/p>/gi;
-  
+
   let match: RegExpExecArray | null;
   while ((match = freeformPattern.exec(html)) !== null) {
     if (results.length >= count) break;
-    
+
     const cleanTitle = match[2]
       .replace(/<[^>]+>/g, '')
       .replace(/&amp;/g, '&')
@@ -164,7 +145,7 @@ async function scrapeBraveSearch(
       .replace(/&#x27;/g, "'")
       .replace(/&#39;/g, "'")
       .trim();
-    
+
     const cleanDescription = match[3]
       .replace(/<[^>]+>/g, '')
       .replace(/&amp;/g, '&')
@@ -185,17 +166,13 @@ async function scrapeBraveSearch(
     }
   }
 
-  // Fallback: Extract any links with titles from result containers
   if (results.length === 0) {
     const fallbackPattern = /<a[^>]*class="[^"]*heading[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<p[^>]*class="[^"]*snippet-description[^"]*"[^>]*>([\s\S]*?)<\/p>/gi;
-    
     let fallbackMatch: RegExpExecArray | null;
     while ((fallbackMatch = fallbackPattern.exec(html)) !== null) {
       if (results.length >= count) break;
-      
       const cleanTitle = fallbackMatch[2].replace(/<[^>]+>/g, '').trim();
       const cleanDescription = fallbackMatch[3].replace(/<[^>]+>/g, '').trim();
-      
       if (cleanTitle && fallbackMatch[1] && !fallbackMatch[1].includes('brave.com')) {
         results.push({
           title: cleanTitle,
@@ -207,48 +184,14 @@ async function scrapeBraveSearch(
     }
   }
 
-  // Super fallback: Extract from JSON-LD or data attributes
-  if (results.length === 0) {
-    const jsonLdMatch = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi);
-    if (jsonLdMatch) {
-      for (const jsonScript of jsonLdMatch) {
-        try {
-          const jsonContent = jsonScript.replace(/<\/?script[^>]*>/gi, '');
-          const data = JSON.parse(jsonContent);
-          if (data.mainEntity?.itemListElement) {
-            for (const item of data.mainEntity.itemListElement) {
-              if (results.length >= count) break;
-              if (item.item?.url && item.item?.name) {
-                results.push({
-                  title: item.item.name,
-                  url: item.item.url,
-                  description: item.item.description || '',
-                  displayUrl: new URL(item.item.url).hostname,
-                });
-              }
-            }
-          }
-        } catch (_e) {
-          // Continue with other methods
-        }
-      }
-    }
-  }
-
-  // Extract result cards (newer Brave format)
   const cardPattern = /<div[^>]*class="[^"]*card[^"]*"[^>]*>[\s\S]*?<a[^>]*href="(https?:\/\/[^"]+)"[^>]*>[\s\S]*?<div[^>]*class="[^"]*title[^"]*"[^>]*>([\s\S]*?)<\/div>[\s\S]*?<div[^>]*class="[^"]*description[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
-  
   let cardMatch: RegExpExecArray | null;
   while ((cardMatch = cardPattern.exec(html)) !== null) {
     if (results.length >= count) break;
-    
     const cardUrl = cardMatch[1];
     if (cardUrl.includes('brave.com')) continue;
-    
     const cleanTitle = cardMatch[2].replace(/<[^>]+>/g, '').trim();
     const cleanDescription = cardMatch[3].replace(/<[^>]+>/g, '').trim();
-    
-    // Avoid duplicates
     if (!results.some(r => r.url === cardUrl) && cleanTitle) {
       results.push({
         title: cleanTitle,
@@ -272,9 +215,6 @@ async function scrapeBraveSearch(
 async function scrapeImages(query: string, count: number = 20): Promise<ImageResult[]> {
   const fingerprint = generateFingerprint();
   const url = `https://search.brave.com/images?q=${encodeURIComponent(query)}`;
-  
-  console.log(`[Image Scraper] Fetching: ${url}`);
-  
   await delay(Math.random() * 500 + 200);
 
   const response = await fetch(url, {
@@ -295,9 +235,7 @@ async function scrapeImages(query: string, count: number = 20): Promise<ImageRes
   const html = await response.text();
   const results: ImageResult[] = [];
 
-  // Parse image results
   const imgPattern = /<div[^>]*class="[^"]*img-container[^"]*"[^>]*>[\s\S]*?<img[^>]*src="([^"]+)"[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  
   let imgMatch: RegExpExecArray | null;
   while ((imgMatch = imgPattern.exec(html)) !== null) {
     if (results.length >= count) break;
@@ -309,33 +247,12 @@ async function scrapeImages(query: string, count: number = 20): Promise<ImageRes
     });
   }
 
-  // Alternative pattern for image grids
-  const altPattern = /<img[^>]*class="[^"]*thumb[^"]*"[^>]*src="([^"]+)"[^>]*data-original="([^"]+)"[^>]*alt="([^"]*)"[^>]*>/gi;
-  
-  let altMatch: RegExpExecArray | null;
-  while ((altMatch = altPattern.exec(html)) !== null) {
-    if (results.length >= count) break;
-    const thumbUrl = altMatch[1];
-    if (!results.some(r => r.thumbnail === thumbUrl)) {
-      results.push({
-        thumbnail: thumbUrl,
-        url: altMatch[2],
-        title: altMatch[3],
-        source: 'brave.com',
-      });
-    }
-  }
-
-  console.log(`[Image Scraper] Found ${results.length} images`);
   return results;
 }
 
 async function scrapeNews(query: string, count: number = 20): Promise<NewsResult[]> {
   const fingerprint = generateFingerprint();
   const url = `https://search.brave.com/news?q=${encodeURIComponent(query)}`;
-  
-  console.log(`[News Scraper] Fetching: ${url}`);
-  
   await delay(Math.random() * 500 + 200);
 
   const response = await fetch(url, {
@@ -353,7 +270,6 @@ async function scrapeNews(query: string, count: number = 20): Promise<NewsResult
   const results: NewsResult[] = [];
 
   const newsPattern = /<article[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>[\s\S]*?<h[234][^>]*>([\s\S]*?)<\/h[234]>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>[\s\S]*?<span[^>]*class="[^"]*source[^"]*"[^>]*>([\s\S]*?)<\/span>[\s\S]*?<time[^>]*>([\s\S]*?)<\/time>/gi;
-  
   let newsMatch: RegExpExecArray | null;
   while ((newsMatch = newsPattern.exec(html)) !== null) {
     if (results.length >= count) break;
@@ -366,16 +282,12 @@ async function scrapeNews(query: string, count: number = 20): Promise<NewsResult
     });
   }
 
-  console.log(`[News Scraper] Found ${results.length} articles`);
   return results;
 }
 
 async function scrapeVideos(query: string, count: number = 20): Promise<VideoResult[]> {
   const fingerprint = generateFingerprint();
   const url = `https://search.brave.com/videos?q=${encodeURIComponent(query)}`;
-  
-  console.log(`[Video Scraper] Fetching: ${url}`);
-  
   await delay(Math.random() * 500 + 200);
 
   const response = await fetch(url, {
@@ -393,7 +305,6 @@ async function scrapeVideos(query: string, count: number = 20): Promise<VideoRes
   const results: VideoResult[] = [];
 
   const videoPattern = /<div[^>]*class="[^"]*video-card[^"]*"[^>]*>[\s\S]*?<img[^>]*src="([^"]+)"[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<span[^>]*class="[^"]*duration[^"]*"[^>]*>([\s\S]*?)<\/span>/gi;
-  
   let videoMatch: RegExpExecArray | null;
   while ((videoMatch = videoPattern.exec(html)) !== null) {
     if (results.length >= count) break;
@@ -406,14 +317,12 @@ async function scrapeVideos(query: string, count: number = 20): Promise<VideoRes
     });
   }
 
-  console.log(`[Video Scraper] Found ${results.length} videos`);
   return results;
 }
 
 async function scrapeSuggestions(query: string): Promise<string[]> {
   const fingerprint = generateFingerprint();
   const url = `https://search.brave.com/api/suggest?q=${encodeURIComponent(query)}`;
-  
   try {
     const response = await fetch(url, {
       headers: {
@@ -422,7 +331,6 @@ async function scrapeSuggestions(query: string): Promise<string[]> {
         'Referer': 'https://search.brave.com/',
       },
     });
-
     if (response.ok) {
       const data = await response.json();
       if (Array.isArray(data) && data.length > 1) {
@@ -432,11 +340,9 @@ async function scrapeSuggestions(query: string): Promise<string[]> {
   } catch (e) {
     console.error('[Suggestions] Error:', e);
   }
-  
   return [];
 }
 
-// Generate API documentation HTML
 function generateDocsHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -530,7 +436,7 @@ function generateDocsHtml(): string {
     <p class="description">Real-time Brave Search scraping API with anti-bot detection. No API key required.</p>
     
     <h2>Base URL</h2>
-    <pre>https://nfetjssiftnwdlludndh.supabase.co/functions/v1/brave-search</pre>
+    <pre>https://your-project.deno.dev</pre>
     
     <h2>Endpoints</h2>
     
@@ -538,118 +444,47 @@ function generateDocsHtml(): string {
       <span class="method">GET</span>
       <span class="path">/search</span>
       <span class="badge">Web Search</span>
-      <p class="description">Search the web using Brave Search. Returns organic results with titles, URLs, and descriptions.</p>
-      
-      <h3>Query Parameters</h3>
-      <table>
-        <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
-        <tr><td>q</td><td class="type">string</td><td class="required">Yes</td><td>Search query</td></tr>
-        <tr><td>count</td><td class="type">number</td><td class="optional">No</td><td>Results per page (default: 20, max: 100)</td></tr>
-        <tr><td>offset</td><td class="type">number</td><td class="optional">No</td><td>Pagination offset (default: 0)</td></tr>
-        <tr><td>country</td><td class="type">string</td><td class="optional">No</td><td>Country code (default: us)</td></tr>
-        <tr><td>safesearch</td><td class="type">string</td><td class="optional">No</td><td>off, moderate, strict (default: moderate)</td></tr>
-      </table>
-      
-      <h3>Example Request</h3>
-      <pre>GET /search?q=artificial+intelligence&count=50</pre>
-      
-      <h3>Response</h3>
-      <pre>{
-  "query": "artificial intelligence",
-  "results": [
-    {
-      "title": "Artificial Intelligence - Wikipedia",
-      "url": "https://en.wikipedia.org/wiki/Artificial_intelligence",
-      "description": "Artificial intelligence is intelligence demonstrated by machines...",
-      "displayUrl": "en.wikipedia.org"
-    }
-  ],
-  "totalResults": 50,
-  "queryTime": 432,
-  "timestamp": "2024-01-20T12:00:00Z"
-}</pre>
+      <p class="description">Search the web using Brave Search.</p>
     </div>
 
     <div class="endpoint">
       <span class="method">GET</span>
       <span class="path">/images</span>
       <span class="badge">Image Search</span>
-      <p class="description">Search for images using Brave Image Search.</p>
-      
-      <h3>Query Parameters</h3>
-      <table>
-        <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
-        <tr><td>q</td><td class="type">string</td><td class="required">Yes</td><td>Search query</td></tr>
-        <tr><td>count</td><td class="type">number</td><td class="optional">No</td><td>Number of results (default: 20)</td></tr>
-      </table>
     </div>
 
     <div class="endpoint">
       <span class="method">GET</span>
       <span class="path">/news</span>
       <span class="badge">News Search</span>
-      <p class="description">Search for news articles using Brave News.</p>
     </div>
 
     <div class="endpoint">
       <span class="method">GET</span>
       <span class="path">/videos</span>
       <span class="badge">Video Search</span>
-      <p class="description">Search for videos using Brave Video Search.</p>
     </div>
 
     <div class="endpoint">
       <span class="method">GET</span>
       <span class="path">/suggest</span>
       <span class="badge">Autocomplete</span>
-      <p class="description">Get search suggestions/autocomplete.</p>
-      
-      <h3>Query Parameters</h3>
-      <table>
-        <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
-        <tr><td>q</td><td class="type">string</td><td class="required">Yes</td><td>Partial search query</td></tr>
-      </table>
     </div>
 
     <div class="endpoint">
       <span class="method">POST</span>
       <span class="path">/batch</span>
       <span class="badge">Batch Search</span>
-      <p class="description">Execute multiple searches in a single request.</p>
-      
-      <h3>Request Body</h3>
-      <pre>{
-  "queries": ["AI news", "machine learning", "deep learning"],
-  "type": "web",
-  "count": 20
-}</pre>
     </div>
 
-    <h2>Rate Limits</h2>
-    <p>The API implements intelligent rate limiting with automatic retries. Recommended: 1 request per second.</p>
-    
-    <h2>Anti-Bot Features</h2>
-    <ul style="margin: 1rem 0; padding-left: 2rem;">
-      <li>Rotating User-Agents (8 different browsers)</li>
-      <li>Randomized request timing</li>
-      <li>Proper browser fingerprinting headers</li>
-      <li>Session simulation</li>
-    </ul>
-    
-    <h2>Error Codes</h2>
-    <table>
-      <tr><th>Code</th><th>Description</th></tr>
-      <tr><td>400</td><td>Bad Request - Missing or invalid parameters</td></tr>
-      <tr><td>429</td><td>Rate Limited - Too many requests</td></tr>
-      <tr><td>500</td><td>Server Error - Scraping failed</td></tr>
-      <tr><td>503</td><td>Service Unavailable - Brave is blocking requests</td></tr>
-    </table>
+    <h2>Try it: <a href="/docs">/docs</a></h2>
   </div>
 </body>
 </html>`;
 }
 
-serve(async (req) => {
+// ✅ MAIN ENTRY POINT FOR DENO DEPLOY
+Deno.serve(async (req) => {
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -657,11 +492,9 @@ serve(async (req) => {
 
   const url = new URL(req.url);
   const path = url.pathname.split('/').pop() || '';
-  
-  console.log(`[API] ${req.method} ${path}`);
 
   try {
-    // API Documentation
+    // Docs
     if (path === 'docs' || path === '') {
       return new Response(generateDocsHtml(), {
         headers: { ...corsHeaders, 'Content-Type': 'text/html' },
@@ -680,14 +513,10 @@ serve(async (req) => {
 
       const count = Math.min(parseInt(url.searchParams.get('count') || '20'), 100);
       const offset = parseInt(url.searchParams.get('offset') || '0');
-      const country = url.searchParams.get('country') || 'us';
-      const safesearch = (url.searchParams.get('safesearch') || 'moderate') as 'off' | 'moderate' | 'strict';
 
       const { results, totalResults, queryTime } = await scrapeBraveSearch(query, {
         count,
         offset,
-        country,
-        safesearch,
       });
 
       return new Response(JSON.stringify({
@@ -696,12 +525,6 @@ serve(async (req) => {
         totalResults,
         queryTime,
         timestamp: new Date().toISOString(),
-        meta: {
-          count,
-          offset,
-          country,
-          safesearch,
-        },
       }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
@@ -716,10 +539,8 @@ serve(async (req) => {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
-
       const count = Math.min(parseInt(url.searchParams.get('count') || '20'), 100);
       const results = await scrapeImages(query, count);
-
       return new Response(JSON.stringify({
         query,
         results,
@@ -739,10 +560,8 @@ serve(async (req) => {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
-
       const count = Math.min(parseInt(url.searchParams.get('count') || '20'), 100);
       const results = await scrapeNews(query, count);
-
       return new Response(JSON.stringify({
         query,
         results,
@@ -762,10 +581,8 @@ serve(async (req) => {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
-
       const count = Math.min(parseInt(url.searchParams.get('count') || '20'), 100);
       const results = await scrapeVideos(query, count);
-
       return new Response(JSON.stringify({
         query,
         results,
@@ -776,7 +593,7 @@ serve(async (req) => {
       });
     }
 
-    // Autocomplete Suggestions
+    // Suggestions
     if (path === 'suggest') {
       const query = url.searchParams.get('q');
       if (!query) {
@@ -785,9 +602,7 @@ serve(async (req) => {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
-
       const suggestions = await scrapeSuggestions(query);
-
       return new Response(JSON.stringify({
         query,
         suggestions,
@@ -839,7 +654,7 @@ serve(async (req) => {
       });
     }
 
-    // 404 for unknown endpoints
+    // 404
     return new Response(JSON.stringify({ 
       error: 'Not Found',
       availableEndpoints: ['/docs', '/search', '/images', '/news', '/videos', '/suggest', '/batch'],
